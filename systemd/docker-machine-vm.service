@@ -1,0 +1,18 @@
+[Unit]
+Description=Disposable Docker VM for Testcontainers (tc-host)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/docker-machine
+ExecStart=/opt/docker-machine/scripts/start-vm.sh --name tc-host
+ExecStop=/opt/docker-machine/scripts/destroy-vm.sh --name tc-host
+TimeoutStartSec=20min
+TimeoutStopSec=5min
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
