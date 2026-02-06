@@ -87,6 +87,11 @@ sudo systemctl stop docker-machine-vm.service
 
 Stop action runs destroy script, so stopping the service removes VM runtime state.
 
+Security contract for `/opt` installs:
+
+- installer enforces `root:root` ownership recursively under target dir
+- avoids retaining source-repo user ownership on copied files
+
 Installer options:
 
 ```bash

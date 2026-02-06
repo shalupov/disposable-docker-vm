@@ -55,6 +55,7 @@ No TLS on Docker API is intentionally insecure. Mitigations:
 - Installer script: `scripts/install-to-opt.sh`
 - Default install path: `/opt/docker-machine`
 - Default service: `docker-machine-vm.service`
+- `/opt` installs enforce recursive `root:root` ownership
 - Unit model:
   - `ExecStart`: `start-vm.sh --name tc-host`
   - `ExecStop`: `destroy-vm.sh --name tc-host`

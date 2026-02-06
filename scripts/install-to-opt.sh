@@ -83,6 +83,12 @@ done
 
 require_cmds install cp mkdir rm sed mktemp
 
+is_opt_target="false"
+if [[ "${TARGET_DIR}" == "/opt" || "${TARGET_DIR}" == /opt/* ]]; then
+  is_opt_target="true"
+  require_cmds chown
+fi
+
 if [[ ! -f "${REPO_ROOT}/systemd/docker-machine-vm.service.tpl" ]]; then
   fail "Missing unit template: ${REPO_ROOT}/systemd/docker-machine-vm.service.tpl"
 fi
@@ -99,7 +105,7 @@ if [[ ${EUID} -ne 0 ]]; then
   if [[ "${UNIT_DIR}" == "/etc/systemd/system" || "${ENABLE}" == "true" || "${START}" == "true" ]]; then
     needs_root="true"
   fi
-  if [[ "${TARGET_DIR}" == /opt/* ]]; then
+  if [[ "${is_opt_target}" == "true" ]]; then
     needs_root="true"
   fi
 fi
@@ -147,6 +153,11 @@ for f in README.md DESIGN.md AGENTS.md .gitignore; do
     "${ROOT_CMD[@]}" install -m 0644 "${REPO_ROOT}/${f}" "${TARGET_DIR}/${f}"
   fi
 done
+
+if [[ "${is_opt_target}" == "true" ]]; then
+  log "Enforcing root ownership for ${TARGET_DIR}."
+  "${ROOT_CMD[@]}" chown -R root:root "${TARGET_DIR}"
+fi
 
 log "Installing systemd unit to ${UNIT_PATH}."
 "${ROOT_CMD[@]}" mkdir -p "${UNIT_DIR}"
