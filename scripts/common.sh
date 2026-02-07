@@ -10,8 +10,12 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 STATE_ROOT="${REPO_ROOT}/state"
 CACHE_ROOT="${REPO_ROOT}/cache/images"
 DEFAULT_VM_NAME="tc-host"
-DEFAULT_DOCKER_HOST="tcp://127.0.0.1:2375"
-DEFAULT_SSH_PORT="2222"
+DEFAULT_VM_IP="169.254.250.2"
+DEFAULT_VM_CIDR="${DEFAULT_VM_IP}/30"
+DEFAULT_DOCKER_HOST="tcp://${DEFAULT_VM_IP}:2375"
+DEFAULT_HOST_TAP_IFACE="dm-tap-docker-m"
+DEFAULT_HOST_TAP_IP="169.254.250.1"
+DEFAULT_HOST_TAP_CIDR="${DEFAULT_HOST_TAP_IP}/30"
 
 log() {
   printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
@@ -87,6 +91,21 @@ wait_for_condition() {
     fi
     sleep "${interval_sec}"
   done
+}
+
+run_with_sudo() {
+  if [[ ${EUID} -eq 0 ]]; then
+    "$@"
+    return
+  fi
+  if command -v sudo >/dev/null 2>&1; then
+    if sudo -n "$@"; then
+      return
+    fi
+    fail "This operation requires passwordless sudo or root privileges for host networking setup."
+    return
+  fi
+  fail "This operation requires root privileges for host networking setup. Re-run with sudo or install sudo."
 }
 
 load_state() {

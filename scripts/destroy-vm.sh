@@ -10,11 +10,13 @@ SCRIPT_DIR="$(cd "${SCRIPT_DIR}" && pwd)"
 # shellcheck source=common.sh
 source "${SCRIPT_DIR}/common.sh"
 
-require_cmds ss rm date
+require_cmds rm date ip
 ensure_repo_dirs
+IP_BIN="$(command -v ip)"
 
 VM_NAME="${DEFAULT_VM_NAME}"
 PURGE_CACHE="false"
+TAP_IFACE="${DEFAULT_HOST_TAP_IFACE}"
 
 usage() {
   cat <<USAGE
@@ -54,6 +56,7 @@ PID_FILE="$(pid_file "${VM_NAME}")"
 if [[ -f "${STATE_FILE}" ]]; then
   # shellcheck disable=SC1090
   source "${STATE_FILE}"
+  TAP_IFACE="${HOST_TAP_IFACE:-${TAP_IFACE}}"
 fi
 
 if [[ -f "${PID_FILE}" ]]; then
@@ -79,13 +82,15 @@ if [[ -d "${VM_DIR}" ]]; then
   rm -rf "${VM_DIR}"
 fi
 
+if "${IP_BIN}" link show dev "${TAP_IFACE}" >/dev/null 2>&1; then
+  log "Removing tap interface ${TAP_IFACE}."
+  run_with_sudo "${IP_BIN}" link set "${TAP_IFACE}" down || true
+  run_with_sudo "${IP_BIN}" tuntap del dev "${TAP_IFACE}" mode tap || true
+fi
+
 if [[ "${PURGE_CACHE}" == "true" ]]; then
   log "Purging cached Ubuntu cloud image data from ${CACHE_ROOT}."
   rm -rf "${CACHE_ROOT}"
-fi
-
-if port_in_use 2375; then
-  log "Warning: port 2375 is still in use by another process."
 fi
 
 log "Destroy complete for VM '${VM_NAME}'."

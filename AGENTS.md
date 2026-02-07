@@ -5,11 +5,14 @@ This repository exists to provide disposable local Docker hosts (Ubuntu 24.04 KV
 
 ## Non-Negotiable Contracts
 
-1. Local Docker endpoint is fixed to `tcp://127.0.0.1:2375`.
-2. `scripts/start-vm.sh` must fail if host port `2375` is not available.
+1. Local Docker endpoint is fixed to `tcp://169.254.250.2:2375`.
+2. Host-only TAP network is fixed to:
+   - interface `dm-tap-docker-m`
+   - host `169.254.250.1/30`
+   - guest `169.254.250.2/30`
 3. Scripts must perform preflight dependency checks and hard-fail with clear missing-command errors.
-4. Startup success means local Docker CLI can actually talk to remote daemon (`docker -H tcp://127.0.0.1:2375 version`), not only VM boot success.
-5. Keep loopback-only exposure as the default safety boundary for no-TLS Docker TCP.
+4. Startup success means local Docker CLI can actually talk to remote daemon (`docker -H tcp://169.254.250.2:2375 version`), not only VM boot success.
+5. Do not silently weaken security controls around Docker TCP exposure.
 
 ## Coding Expectations
 

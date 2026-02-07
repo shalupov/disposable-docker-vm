@@ -10,17 +10,26 @@ SCRIPT_DIR="$(cd "${SCRIPT_DIR}" && pwd)"
 # shellcheck source=common.sh
 source "${SCRIPT_DIR}/common.sh"
 
-require_cmds qemu-system-x86_64 qemu-img cloud-localds curl sha256sum docker ssh ssh-keygen nc ss awk grep sed date tail
+require_cmds qemu-system-x86_64 qemu-img cloud-localds curl sha256sum docker ssh ssh-keygen nc ip awk grep sed date tail
 require_kvm_access
 ensure_repo_dirs
+IP_BIN="$(command -v ip)"
 
 VM_NAME="${DEFAULT_VM_NAME}"
 CPUS="2"
 MEMORY_MB="4096"
 DISK_GB="30"
-SSH_PORT="${DEFAULT_SSH_PORT}"
 TIMEOUT_SEC="900"
 REUSE="false"
+
+DOCKER_HOST_ENDPOINT="${DEFAULT_DOCKER_HOST}"
+VM_IP="${DEFAULT_VM_IP}"
+VM_CIDR="${DEFAULT_VM_CIDR}"
+TAP_IFACE="${DEFAULT_HOST_TAP_IFACE}"
+HOST_TAP_CIDR="${DEFAULT_HOST_TAP_CIDR}"
+
+INTERNET_MAC="52:54:00:aa:10:01"
+HOSTONLY_MAC="52:54:00:aa:10:02"
 
 usage() {
   cat <<USAGE
@@ -31,7 +40,6 @@ Options:
   --cpus <count>        vCPU count (default: 2)
   --memory-mb <mb>      RAM in MB (default: 4096)
   --disk-gb <gb>        Disk size in GB (default: 30)
-  --ssh-port <port>     Host SSH forward port (default: ${DEFAULT_SSH_PORT})
   --timeout-sec <sec>   Start timeout (default: 900)
   --reuse               Reuse existing running VM if healthy
   -h, --help            Show this help
@@ -56,10 +64,6 @@ while [[ $# -gt 0 ]]; do
       DISK_GB="$2"
       shift 2
       ;;
-    --ssh-port)
-      SSH_PORT="$2"
-      shift 2
-      ;;
     --timeout-sec)
       TIMEOUT_SEC="$2"
       shift 2
@@ -81,11 +85,7 @@ done
 [[ "${CPUS}" =~ ^[0-9]+$ ]] || fail "--cpus must be a positive integer"
 [[ "${MEMORY_MB}" =~ ^[0-9]+$ ]] || fail "--memory-mb must be a positive integer"
 [[ "${DISK_GB}" =~ ^[0-9]+$ ]] || fail "--disk-gb must be a positive integer"
-[[ "${SSH_PORT}" =~ ^[0-9]+$ ]] || fail "--ssh-port must be a positive integer"
 [[ "${TIMEOUT_SEC}" =~ ^[0-9]+$ ]] || fail "--timeout-sec must be a positive integer"
-
-DOCKER_HOST_ENDPOINT="${DEFAULT_DOCKER_HOST}"
-DOCKER_PORT="2375"
 
 VM_DIR="$(vm_dir "${VM_NAME}")"
 STATE_FILE="$(state_file "${VM_NAME}")"
@@ -98,6 +98,7 @@ OVERLAY_PATH="${VM_DIR}/disk.qcow2"
 SEED_IMAGE_PATH="${VM_DIR}/seed.iso"
 USER_DATA_PATH="${VM_DIR}/user-data"
 META_DATA_PATH="${VM_DIR}/meta-data"
+NETWORK_CONFIG_PATH="${VM_DIR}/network-config"
 SERIAL_LOG_PATH="${VM_DIR}/serial.log"
 SSH_KEY_PATH="${VM_DIR}/id_ed25519"
 SSH_PUB_KEY_PATH="${SSH_KEY_PATH}.pub"
@@ -111,7 +112,7 @@ if [[ -f "${STATE_FILE}" && -f "${PID_FILE}" ]]; then
       if docker -H "${DOCKER_HOST_ENDPOINT}" version >/dev/null 2>&1; then
         echo "DOCKER_HOST=${DOCKER_HOST_ENDPOINT}"
         echo "VM_NAME=${VM_NAME}"
-        echo "SSH=ssh -i ${SSH_KEY_PATH} -p ${SSH_PORT} tcuser@127.0.0.1"
+        echo "SSH=ssh -i ${SSH_KEY_PATH} tcuser@${VM_IP}"
         exit 0
       fi
       fail "VM appears running but Docker endpoint ${DOCKER_HOST_ENDPOINT} is not healthy."
@@ -122,13 +123,21 @@ if [[ -f "${STATE_FILE}" && -f "${PID_FILE}" ]]; then
   rm -rf "${VM_DIR}"
 fi
 
-if port_in_use "${DOCKER_PORT}"; then
-  fail "Host port 2375 is already in use. Fixed endpoint tcp://127.0.0.1:2375 is required; free the port and retry."
-fi
+configure_tap_interface() {
+  if "${IP_BIN}" link show dev "${TAP_IFACE}" >/dev/null 2>&1; then
+    log "Resetting existing tap interface ${TAP_IFACE}."
+    run_with_sudo "${IP_BIN}" link set "${TAP_IFACE}" down || true
+    run_with_sudo "${IP_BIN}" tuntap del dev "${TAP_IFACE}" mode tap || true
+  fi
 
-if port_in_use "${SSH_PORT}"; then
-  fail "Host SSH forward port ${SSH_PORT} is already in use. Choose another with --ssh-port."
-fi
+  log "Creating host-only tap interface ${TAP_IFACE} (${HOST_TAP_CIDR})."
+  run_with_sudo "${IP_BIN}" tuntap add dev "${TAP_IFACE}" mode tap user "$(id -un)"
+  run_with_sudo "${IP_BIN}" addr flush dev "${TAP_IFACE}"
+  run_with_sudo "${IP_BIN}" addr add "${HOST_TAP_CIDR}" dev "${TAP_IFACE}"
+  run_with_sudo "${IP_BIN}" link set "${TAP_IFACE}" up
+}
+
+configure_tap_interface
 
 mkdir -p "${VM_DIR}"
 
@@ -192,7 +201,7 @@ write_files:
     permissions: '0644'
     content: |
       {
-        "hosts": ["unix:///var/run/docker.sock", "tcp://0.0.0.0:2375"],
+        "hosts": ["unix:///var/run/docker.sock", "tcp://${VM_IP}:2375"],
         "log-driver": "json-file",
         "log-opts": {
           "max-size": "10m",
@@ -219,10 +228,29 @@ instance-id: ${VM_NAME}
 local-hostname: ${VM_NAME}
 METADATA
 
-log "Generating cloud-init seed ISO ${SEED_IMAGE_PATH}."
-cloud-localds "${SEED_IMAGE_PATH}" "${USER_DATA_PATH}" "${META_DATA_PATH}"
+cat > "${NETWORK_CONFIG_PATH}" <<NETCFG
+version: 2
+ethernets:
+  wan0:
+    match:
+      macaddress: "${INTERNET_MAC}"
+    set-name: wan0
+    dhcp4: true
+    dhcp6: false
+  host0:
+    match:
+      macaddress: "${HOSTONLY_MAC}"
+    set-name: host0
+    dhcp4: false
+    dhcp6: false
+    addresses:
+      - ${VM_CIDR}
+NETCFG
 
-log "Starting VM '${VM_NAME}' with Docker forwarded to 127.0.0.1:2375."
+log "Generating cloud-init seed ISO ${SEED_IMAGE_PATH}."
+cloud-localds --network-config="${NETWORK_CONFIG_PATH}" "${SEED_IMAGE_PATH}" "${USER_DATA_PATH}" "${META_DATA_PATH}"
+
+log "Starting VM '${VM_NAME}' with Docker endpoint ${DOCKER_HOST_ENDPOINT}."
 qemu-system-x86_64 \
   -enable-kvm \
   -machine q35,accel=kvm \
@@ -234,8 +262,10 @@ qemu-system-x86_64 \
   -pidfile "${PID_FILE}" \
   -drive if=virtio,format=qcow2,file="${OVERLAY_PATH}" \
   -drive if=virtio,media=cdrom,readonly=on,file="${SEED_IMAGE_PATH}" \
-  -netdev user,id=n1,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22,hostfwd=tcp:127.0.0.1:2375-:2375 \
-  -device virtio-net-pci,netdev=n1 \
+  -netdev user,id=wan0 \
+  -device virtio-net-pci,netdev=wan0,mac="${INTERNET_MAC}" \
+  -netdev tap,id=host0,ifname="${TAP_IFACE}",script=no,downscript=no \
+  -device virtio-net-pci,netdev=host0,mac="${HOSTONLY_MAC}" \
   -display none \
   -serial file:"${SERIAL_LOG_PATH}"
 
@@ -251,9 +281,11 @@ fi
 cat > "${STATE_FILE}" <<STATE
 VM_NAME=${VM_NAME}
 VM_PID=${vm_pid}
+VM_IP=${VM_IP}
+VM_CIDR=${VM_CIDR}
+HOST_TAP_IFACE=${TAP_IFACE}
+HOST_TAP_CIDR=${HOST_TAP_CIDR}
 DOCKER_HOST=${DOCKER_HOST_ENDPOINT}
-DOCKER_PORT=2375
-SSH_PORT=${SSH_PORT}
 SSH_USER=tcuser
 SSH_KEY_PATH=${SSH_KEY_PATH}
 KNOWN_HOSTS_PATH=${KNOWN_HOSTS_PATH}
@@ -264,18 +296,17 @@ BASE_IMAGE_PATH=${BASE_IMAGE_PATH}
 STATE
 
 ssh_ready() {
-  nc -z 127.0.0.1 "${SSH_PORT}" >/dev/null 2>&1
+  nc -z "${VM_IP}" 22 >/dev/null 2>&1
 }
 
 cloud_init_ready() {
   ssh \
     -i "${SSH_KEY_PATH}" \
-    -p "${SSH_PORT}" \
     -o BatchMode=yes \
     -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile="${KNOWN_HOSTS_PATH}" \
     -o ConnectTimeout=5 \
-    tcuser@127.0.0.1 \
+    "tcuser@${VM_IP}" \
     'test -f /var/lib/cloud/instance/boot-finished' >/dev/null 2>&1
 }
 
@@ -283,10 +314,10 @@ docker_ready() {
   docker -H "${DOCKER_HOST_ENDPOINT}" version >/dev/null 2>&1
 }
 
-log "Waiting for SSH to become reachable on 127.0.0.1:${SSH_PORT}."
+log "Waiting for SSH to become reachable on ${VM_IP}:22."
 if ! wait_for_condition "${TIMEOUT_SEC}" "ssh readiness" 2 ssh_ready; then
   tail -n 100 "${SERIAL_LOG_PATH}" >&2 || true
-  fail "Timed out waiting for SSH port ${SSH_PORT}."
+  fail "Timed out waiting for SSH on ${VM_IP}:22."
 fi
 
 log "Waiting for cloud-init to finish provisioning inside the VM."
@@ -303,4 +334,5 @@ fi
 
 echo "DOCKER_HOST=${DOCKER_HOST_ENDPOINT}"
 echo "VM_NAME=${VM_NAME}"
-echo "SSH=ssh -i ${SSH_KEY_PATH} -p ${SSH_PORT} tcuser@127.0.0.1"
+echo "VM_IP=${VM_IP}"
+echo "SSH=ssh -i ${SSH_KEY_PATH} tcuser@${VM_IP}"

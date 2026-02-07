@@ -3,7 +3,7 @@
 ## Goal
 Provide disposable Ubuntu 24.04 LTS VMs that run Docker Engine and are reachable from the local host Docker CLI via a fixed no-TLS endpoint:
 
-- `tcp://127.0.0.1:2375`
+- `tcp://169.254.250.2:2375`
 
 The workflow is optimized for local Testcontainers integration tests, not multi-tenant or remote production usage.
 
@@ -12,43 +12,50 @@ The workflow is optimized for local Testcontainers integration tests, not multi-
 1. VM runtime uses direct `qemu-system-x86_64` with KVM acceleration.
 2. Base image is auto-downloaded Ubuntu 24.04 cloud image (`noble`) and checksum-verified.
 3. Docker is installed inside the guest from Docker CE apt repository.
-4. Docker TCP exposure is guest `0.0.0.0:2375`, forwarded to host `127.0.0.1:2375`.
-5. Host port is fixed to `2375`; startup fails if it cannot be bound.
-6. SSH access is key-only for a dedicated `tcuser` user.
-7. Every script hard-fails early when required commands are missing.
+4. Docker TCP exposure is guest `169.254.250.2:2375` on a dedicated host-only TAP link.
+5. Host-only link uses fixed addressing:
+   - host TAP interface `dm-tap-docker-m` at `169.254.250.1/30` (15-char Linux iface limit)
+   - guest interface at `169.254.250.2/30`
+6. Guest uses a second QEMU user-mode NIC only for outbound package installation/provisioning egress.
+7. SSH access is key-only for a dedicated `tcuser` user.
+8. Every script hard-fails early when required commands are missing.
 
-## Why Fixed Port 2375
-The explicit fixed endpoint keeps Testcontainers and local tooling simple and deterministic:
+## Why Fixed VM IP
+A fixed guest endpoint keeps Testcontainers and local tooling deterministic:
 
 - no port discovery,
-- no dynamic environment handoff,
-- easy reuse in shell/CI configs.
+- no runtime env file lookups,
+- stable Docker endpoint and host override value.
 
-Tradeoff: no concurrent hosts on the same machine unless one is destroyed first.
+Tradeoff: single default VM address per host workflow.
 
 ## Security Posture
 No TLS on Docker API is intentionally insecure. Mitigations:
 
-- host bind restricted to loopback (`127.0.0.1`) in implementation,
+- Docker API binds only to the host-only guest IP `169.254.250.2`,
+- dedicated /30 segment limits exposure to host + VM,
 - clear warning and docs emphasizing local-only use,
 - disposable lifecycle to reduce persistence of risk.
 
 ## Provisioning Flow
 
-1. Validate required commands (`qemu`, `cloud-localds`, `docker`, `ssh`, etc.).
+1. Validate required commands (`qemu`, `cloud-localds`, `docker`, `ssh`, `ip`, etc.).
 2. Validate `/dev/kvm` access.
-3. Check host port availability (`2375` and selected SSH forward port).
+3. Create/reset TAP interface and assign host IP (`169.254.250.1/30`).
 4. Download/verify Ubuntu cloud image.
 5. Create per-VM qcow2 overlay.
 6. Generate cloud-init seed ISO with:
    - SSH key auth,
+   - static host-only guest IP `169.254.250.2/30`,
    - Docker CE install,
-   - daemon configured for `2375`.
-7. Boot QEMU in daemon mode.
+   - daemon configured for `169.254.250.2:2375`.
+7. Boot QEMU in daemon mode with two NICs:
+   - user-mode NIC for outbound internet,
+   - TAP NIC for host<->guest traffic.
 8. Wait for:
-   - SSH up,
+   - SSH up on `169.254.250.2:22`,
    - cloud-init complete,
-   - `docker -H tcp://127.0.0.1:2375 version` success.
+   - `docker -H tcp://169.254.250.2:2375 version` success.
 
 ## Installation and Service Lifecycle
 
@@ -69,7 +76,7 @@ This makes service lifecycle match disposable-host intent:
 ## Failure Modes and Handling
 
 - Missing host dependency: fail immediately with missing command list.
-- Port conflict on `2375`: fail immediately with clear remediation.
+- Missing root capability for TAP operations: fail with clear remediation.
 - Cloud image checksum mismatch: re-download once; fail if mismatch persists.
 - Cloud-init timeout: fail with serial log tail for debugging.
 - Stale state: startup cleans stale non-running VM state automatically.
@@ -77,6 +84,6 @@ This makes service lifecycle match disposable-host intent:
 ## Non-Goals
 
 - TLS-secured daemon exposure.
-- Non-loopback exposure by default.
+- Non-local exposure of Docker API.
 - Multi-host orchestration.
 - Hardened production container host baseline.

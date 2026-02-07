@@ -10,10 +10,15 @@ SCRIPT_DIR="$(cd "${SCRIPT_DIR}" && pwd)"
 # shellcheck source=common.sh
 source "${SCRIPT_DIR}/common.sh"
 
-require_cmds docker nc date
+require_cmds docker nc ip grep
 ensure_repo_dirs
+IP_BIN="$(command -v ip)"
 
 VM_NAME="${DEFAULT_VM_NAME}"
+DOCKER_HOST_ENDPOINT="${DEFAULT_DOCKER_HOST}"
+VM_IP="${DEFAULT_VM_IP}"
+TAP_IFACE="${DEFAULT_HOST_TAP_IFACE}"
+HOST_TAP_CIDR="${DEFAULT_HOST_TAP_CIDR}"
 
 usage() {
   cat <<USAGE
@@ -48,9 +53,14 @@ fi
 
 # shellcheck disable=SC1090
 source "${STATE_FILE}"
+DOCKER_HOST_ENDPOINT="${DOCKER_HOST:-${DOCKER_HOST_ENDPOINT}}"
 
 healthy=0
 partial=0
+
+echo "vm: ${VM_NAME}"
+echo "vm-ip: ${VM_IP}"
+echo "docker-host: ${DOCKER_HOST_ENDPOINT}"
 
 if [[ -f "${PID_FILE}" ]]; then
   pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
@@ -65,18 +75,31 @@ else
   partial=1
 fi
 
-if nc -z 127.0.0.1 "${SSH_PORT}" >/dev/null 2>&1; then
-  echo "ssh: reachable (127.0.0.1:${SSH_PORT})"
+if "${IP_BIN}" link show dev "${TAP_IFACE}" >/dev/null 2>&1; then
+  echo "tap: present (${TAP_IFACE})"
+  if "${IP_BIN}" -4 addr show dev "${TAP_IFACE}" | grep -q "inet ${HOST_TAP_CIDR}"; then
+    echo "tap-ip: configured (${HOST_TAP_CIDR})"
+  else
+    echo "tap-ip: missing (${HOST_TAP_CIDR})"
+    partial=1
+  fi
 else
-  echo "ssh: unreachable (127.0.0.1:${SSH_PORT})"
+  echo "tap: missing (${TAP_IFACE})"
   partial=1
 fi
 
-if docker -H "${DOCKER_HOST}" version >/dev/null 2>&1; then
-  echo "docker: reachable (${DOCKER_HOST})"
+if nc -z "${VM_IP}" 22 >/dev/null 2>&1; then
+  echo "ssh: reachable (${VM_IP}:22)"
+else
+  echo "ssh: unreachable (${VM_IP}:22)"
+  partial=1
+fi
+
+if docker -H "${DOCKER_HOST_ENDPOINT}" version >/dev/null 2>&1; then
+  echo "docker: reachable (${DOCKER_HOST_ENDPOINT})"
   healthy=1
 else
-  echo "docker: unreachable (${DOCKER_HOST})"
+  echo "docker: unreachable (${DOCKER_HOST_ENDPOINT})"
   partial=1
 fi
 

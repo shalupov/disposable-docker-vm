@@ -2,7 +2,7 @@
 
 Disposable Ubuntu 24.04 KVM VM with Docker Engine exposed to local host as:
 
-- `DOCKER_HOST=tcp://127.0.0.1:2375`
+- `DOCKER_HOST=tcp://169.254.250.2:2375`
 
 This is designed for local Testcontainers workflows.
 
@@ -19,13 +19,14 @@ Required host commands (checked by scripts, hard-fail if missing):
 - `ssh`
 - `ssh-keygen`
 - `nc`
-- `ss`
+- `ip`
 - plus standard coreutils (`awk`, `grep`, `sed`, `date`, `tail`, `rm`)
 
 System requirements:
 
 - Linux host with KVM support (`/dev/kvm`)
 - Current user has read/write access to `/dev/kvm`
+- Root privileges (or `sudo`) to create/manage the TAP interface
 - Internet access for first image download and guest package installation
 
 ## Quick Start
@@ -39,7 +40,8 @@ scripts/start-vm.sh
 Expected output includes:
 
 ```bash
-DOCKER_HOST=tcp://127.0.0.1:2375
+DOCKER_HOST=tcp://169.254.250.2:2375
+VM_IP=169.254.250.2
 ```
 
 Verify remote Docker access from local Docker CLI:
@@ -59,6 +61,29 @@ Destroy VM and clean runtime state:
 ```bash
 scripts/destroy-vm.sh
 ```
+
+## Network Contract
+
+The Docker endpoint is fixed to VM IP `169.254.250.2:2375`.
+
+Host/guest networking is fixed to a host-only TAP segment:
+
+- host interface: `dm-tap-docker-m` (Linux interface names max at 15 chars)
+- host address: `169.254.250.1/30`
+- guest address: `169.254.250.2/30`
+
+Container published ports are reachable from the host via `169.254.250.2:<port>`.
+
+## Testcontainers Usage
+
+Use the fixed endpoint in your test environment:
+
+```bash
+export DOCKER_HOST=tcp://169.254.250.2:2375
+export TESTCONTAINERS_HOST_OVERRIDE=169.254.250.2
+```
+
+Then run your tests normally.
 
 ## Install Under /opt + systemd
 
@@ -98,23 +123,6 @@ Installer options:
 scripts/install-to-opt.sh --help
 ```
 
-## Port Contract
-
-The host Docker endpoint is fixed to port `2375`.
-
-- If `127.0.0.1:2375` is occupied, `start-vm.sh` exits with a clear error.
-- This is intentional for simplicity and deterministic Testcontainers configuration.
-
-## Testcontainers Usage
-
-Use the fixed endpoint in your test environment:
-
-```bash
-export DOCKER_HOST=tcp://127.0.0.1:2375
-```
-
-Then run your tests normally.
-
 ## Script Options
 
 Start options:
@@ -123,7 +131,7 @@ Start options:
 scripts/start-vm.sh --help
 ```
 
-Includes options for VM name/resources/SSH port, timeout, and `--reuse`.
+Includes options for VM name/resources, timeout, and `--reuse`.
 
 Destroy options:
 
@@ -139,16 +147,17 @@ Docker API on TCP without TLS is insecure by design.
 
 Safety boundary in this project:
 
-- bound only to host loopback (`127.0.0.1`)
+- Docker daemon binds to dedicated host-only VM link address (`169.254.250.2`)
+- no Docker API bind on host loopback or external interfaces
 - intended for local disposable test environments only
 
 Do not expose this endpoint to untrusted networks.
 
 ## Troubleshooting
 
-Port 2375 busy:
+Tap permission error:
 
-- Stop conflicting service, then rerun `scripts/start-vm.sh`.
+- Run scripts as root or ensure `sudo` is available for TAP setup.
 
 KVM access error:
 
